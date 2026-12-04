@@ -23,13 +23,18 @@ class MyDigitalIdController extends Controller
         // 2. Simpan Data Penting Berkaitan Token Ini
         // Contoh: sistem asal yang pengguna ingin masuk
         // Gunakan Cache untuk auto-expiration, kerana Session::put() tidak support chaining
+        $pkceEnabled = (bool) ($config['pkce_enabled'] ?? false);
+
         cache()->put('state_'.$uniqueTransactionId, [
             'target_app' => $request->query('app_id'), // ID sistem asal
             'ip_address' => $request->ip(),
             'created_at' => now(),
+            // Rekod sama ada PKCE digunakan semasa redirect, supaya callback tetap konsisten
+            // walaupun config ditukar ketika pengguna masih berada di halaman MyDigital ID
+            'pkce' => $pkceEnabled,
         ], now()->addMinutes(5)); // Auto-expire dalam 5 minit
 
-        $query = http_build_query([
+        $params = [
             'client_id' => $config['client_id'],
             'redirect_uri' => $config['redirect_uri'],
             'response_type' => 'code',
@@ -37,7 +42,27 @@ class MyDigitalIdController extends Controller
             'state' => $uniqueTransactionId,
             'nonce' => bin2hex(random_bytes(16)),
             'prompt' => 'login',
-        ]);
+        ];
+
+        // PKCE (RFC 7636, kaedah S256)
+        if ($pkceEnabled) {
+            // a. code_verifier: 64 bait rawak → 86 aksara Base64URL (dalam julat 43-128)
+            $codeVerifier = $this->base64UrlEncode(random_bytes(64));
+
+            // b. code_challenge = BASE64URL(SHA256(code_verifier))
+            $params['code_challenge'] = $this->base64UrlEncode(hash('sha256', $codeVerifier, true));
+            $params['code_challenge_method'] = 'S256';
+
+            // c. Simpan verifier dalam sesi pelayan, diikat pada state transaksi ini.
+            // Sesi (bukan cache) mengikat verifier kepada pelayar asal — code yang dicuri
+            // dan disuntik ke sesi pelayar lain tidak akan mempunyai verifier yang sepadan.
+            $request->session()->put('mydigitalid_pkce', [
+                'state' => $uniqueTransactionId,
+                'verifier' => $codeVerifier,
+            ]);
+        }
+
+        $query = http_build_query($params);
 
         $url = $config['base_url'].'/realms/'.$config['realm'].'/protocol/openid-connect/auth?'.$query;
 
@@ -53,6 +78,9 @@ class MyDigitalIdController extends Controller
         // 1. Ambil Token (State) dari URL
         $returnedState = $request->input('state');
         $code = $request->input('code');
+
+        // Ambil & padam verifier PKCE serta-merta (sekali guna), walaupun validasi seterusnya gagal
+        $pkceSession = $request->session()->pull('mydigitalid_pkce');
 
         // 2. Validasi Token: Ada tak dalam Cache kita?
         // Gunakan cache()->pull() kerana data disimpan di cache (bukan session)
@@ -76,8 +104,23 @@ class MyDigitalIdController extends Controller
             return redirect('/login')->withErrors(['error' => 'Authorization code not received.']);
         }
 
+        // 4. Validasi PKCE: verifier mesti wujud dalam sesi dan milik state yang sama
+        $codeVerifier = null;
+
+        if (! empty($originalData['pkce'])) {
+            if (! is_array($pkceSession)
+                || empty($pkceSession['verifier'])
+                || ! hash_equals((string) ($pkceSession['state'] ?? ''), (string) $returnedState)) {
+                $this->logMyDigitalId('PKCE_VALIDATION_FAIL', 'FAILED', ['error' => 'PKCE verifier missing or state mismatch'], $returnedState);
+
+                return redirect('/login')->withErrors(['error' => 'Sesi tamat tempoh atau pautan tidak sah.']);
+            }
+
+            $codeVerifier = $pkceSession['verifier'];
+        }
+
         // B. Tukar Code ke Token
-        $tokenData = $this->getAccessTokenFromKeycloak($code, $returnedState);
+        $tokenData = $this->getAccessTokenFromKeycloak($code, $returnedState, $codeVerifier);
 
         if (empty($tokenData->access_token)) {
             return redirect('/login')->withErrors(['error' => 'Gagal menghubungi pelayan MyDigital ID.']);
@@ -155,18 +198,24 @@ class MyDigitalIdController extends Controller
     }
 
     // Fungsi Helper: Get Token
-    private function getAccessTokenFromKeycloak($code, $transactionId)
+    private function getAccessTokenFromKeycloak($code, $transactionId, ?string $codeVerifier = null)
     {
         $config = config('mydigitalid');
 
+        $payload = [
+            'grant_type' => 'authorization_code',
+            'client_id' => $config['client_id'],
+            'client_secret' => $config['client_secret'],
+            'code' => $code,
+            'redirect_uri' => $config['redirect_uri'],
+        ];
+
+        if ($codeVerifier !== null) {
+            $payload['code_verifier'] = $codeVerifier;
+        }
+
         try {
-            $response = Http::asForm()->post($config['base_url'].'/realms/'.$config['realm'].'/protocol/openid-connect/token', [
-                'grant_type' => 'authorization_code',
-                'client_id' => $config['client_id'],
-                'client_secret' => $config['client_secret'],
-                'code' => $code,
-                'redirect_uri' => $config['redirect_uri'],
-            ]);
+            $response = Http::asForm()->post($config['base_url'].'/realms/'.$config['realm'].'/protocol/openid-connect/token', $payload);
 
             if ($response->failed()) {
                 $this->logMyDigitalId('TOKEN_EXCHANGE_FAIL', 'FAILED', ['error' => 'Keycloak API Error', 'response' => $this->redactPayload($response->json() ?? [])], $transactionId);
@@ -263,6 +312,14 @@ class MyDigitalIdController extends Controller
         $statusField = config('mydigitalid.status_field');
 
         return ! $statusField || $user->{$statusField} == config('mydigitalid.active_value');
+    }
+
+    /**
+     * Helper: Base64URL tanpa padding (RFC 7636 Appendix A)
+     */
+    private function base64UrlEncode(string $bytes): string
+    {
+        return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
     }
 
     /**

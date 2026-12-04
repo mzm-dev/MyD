@@ -56,6 +56,7 @@ MYDIGITALID_SUCCESS_REDIRECT_ROUTE=home
 MYDIGITALID_NOTFOUND_REDIRECT_ROUTE=
 MYDIGITALID_LOG_CHANNEL=mydigitalid
 MYDIGITALID_LOG_RETENTION_DAYS=30
+MYDIGITALID_PKCE_ENABLED=true
 ```
 
 > Jika NRIC **tidak** disimpan terus pada table `users`, lihat [Konfigurasi](#konfigurasi).
@@ -78,6 +79,7 @@ Ini akan salin `config/mydigitalid.php` package ke `config/mydigitalid.php` apli
 | `client_secret`                     | `MYDIGITALID_CLIENT_SECRET`            | —                         | Client secret OIDC (rahsia)                                                                                                                                                                    |
 | `redirect_uri`                      | `MYDIGITALID_REDIRECT_URI`             | —                         | URL callback, biasanya `{APP_URL}/mydigitalid/callback`                                                                                                                                        |
 | `post_logout_redirect_uri`          | `MYDIGITALID_LOGOUT_REDIRECT_URI`      | fallback `route('login')` | Destinasi selepas logout OIDC                                                                                                                                                                  |
+| `pkce_enabled` | `MYDIGITALID_PKCE_ENABLED` | `true` | Aktifkan PKCE (RFC 7636, `S256`). `code_verifier` disimpan dalam sesi dan diikat pada `state`. Set `false` untuk matikan per persekitaran (cth: uji di staging dahulu) |
 | `user_providers` | — (edit config selepas publish) | `User` / `nokp` | Senarai `model`, `credential` dan `relation` yang disemak mengikut turutan sehingga NRIC dijumpai |
 | `home_route`                        | `MYDIGITALID_SUCCESS_REDIRECT_ROUTE`   | `home`                    | Nama route Laravel destinasi selepas `/mydigitalid/home` — tukar jika aplikasi lain guna nama route landing page berbeza                                                                       |
 | `notfound_route` | `MYDIGITALID_NOTFOUND_REDIRECT_ROUTE` | `null` | Nama route aplikasi untuk pengguna yang NRIC-nya tidak dijumpai, contohnya halaman pendaftaran. Jika kosong, `notfound_message` dipaparkan dengan status 403 |
@@ -110,7 +112,7 @@ Package akan mencari `Staff::where('no_kp', $nric)->first()`, kemudian menggunak
 
 ## Audit Trail / Logging
 
-Setiap langkah flow SSO (`AUTH_REDIRECT`, `STATE_VALIDATION_FAIL`, `SECURITY_FAIL`, `TOKEN_EXCHANGE_*`, `USERINFO*`, `NRIC_MISSING`, `LOGIN_SUCCESS`/`LOGIN_FAILED`, `LOGOUT`) direkod ke **log channel khusus** (`Log::channel(config('mydigitalid.log_channel'))`) — **bukan** ke table DB.
+Setiap langkah flow SSO (`AUTH_REDIRECT`, `STATE_VALIDATION_FAIL`, `SECURITY_FAIL`, `PKCE_VALIDATION_FAIL`, `TOKEN_EXCHANGE_*`, `USERINFO*`, `NRIC_MISSING`, `LOGIN_SUCCESS`/`LOGIN_FAILED`, `LOGOUT`) direkod ke **log channel khusus** (`Log::channel(config('mydigitalid.log_channel'))`) — **bukan** ke table DB.
 
 Sebab: data audit ni kadang mengandungi PII (NRIC) dan token OIDC. Menyimpannya dalam DB app bermakna ia boleh diakses oleh mana-mana role/admin dengan akses DB/backup. Fail log pula boleh dikawal di peringkat server (file permission, retention pendek, tak masuk backup DB rutin).
 

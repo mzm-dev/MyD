@@ -17,6 +17,9 @@ return [
     'client_secret' => env('MYDIGITALID_CLIENT_SECRET'),
     'redirect_uri' => env('MYDIGITALID_REDIRECT_URI'),
     'post_logout_redirect_uri' => env('MYDIGITALID_LOGOUT_REDIRECT_URI'),
+    // PKCE (RFC 7636, S256) — hantar code_challenge semasa redirect & code_verifier semasa tukar token.
+    // Boleh dimatikan (false) per persekitaran untuk pelancaran berperingkat staging → production.
+    'pkce_enabled' => (bool) env('MYDIGITALID_PKCE_ENABLED', true),
     'cache_openid' => false,
     'cache_openif_ttl' => 3600,
     // Model Eloquent yang disimpan kolum NRIC — default terus pada model User
